@@ -19,7 +19,7 @@ import re
 import sqlite3
 import xml.etree.ElementTree as ET
 import zipfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import official
 from note_queries import NOTE_SQL
@@ -446,6 +446,11 @@ def span_words(start: date, end: date) -> str:
     return f"{official.on_day(start).removesuffix('өдөр')}өдрөөс {official.on_day(end)} хүртэлх"
 
 
+def local_day(created_at: str) -> str:
+    """Цагийг UTC-ээр хадгалдаг тул Улаанбаатарын өдрийг (UTC+8) гаргана."""
+    return (datetime.fromisoformat(created_at) + timedelta(hours=8)).date().isoformat()
+
+
 def rows_of(db: sqlite3.Connection, sql: str, values=()) -> list[dict]:
     return [dict(row) for row in db.execute(sql, values).fetchall()]
 
@@ -468,8 +473,8 @@ def gather_teacher(db, user, start: date, end: date, class_name: str, include_de
         documents.append(row)
     class_notes = [row for row in rows_of(db, "SELECT n.*,(SELECT COUNT(*) FROM class_note_images i WHERE i.note_id=n.id) images FROM class_notes n WHERE n.teacher_id=? AND n.note_date BETWEEN ? AND ? ORDER BY n.note_date,n.id", (user["id"], start.isoformat(), end.isoformat())) if not wanted or class_key(row["class_name"]) == wanted]
     by_id = {row["id"]: row for row in documents}
-    # Цагийг UTC-ээр хадгалдаг тул Улаанбаатарын өдрөөр (UTC+8) шүүнэ.
-    document_notes = [row for row in rows_of(db, "SELECT n.*,date(n.created_at,'+8 hours') day,(SELECT COUNT(*) FROM document_note_images i WHERE i.note_id=n.id) images FROM document_notes n WHERE n.teacher_id=? AND date(n.created_at,'+8 hours') BETWEEN ? AND ? ORDER BY n.id", (user["id"], start.isoformat(), end.isoformat())) if row["document_id"] in by_id]
+    document_notes = [{**row, "day": local_day(row["created_at"])} for row in rows_of(db, "SELECT n.*,(SELECT COUNT(*) FROM document_note_images i WHERE i.note_id=n.id) images FROM document_notes n WHERE n.teacher_id=? ORDER BY n.id", (user["id"],)) if row["document_id"] in by_id]
+    document_notes = [row for row in document_notes if start.isoformat() <= row["day"] <= end.isoformat()]
     files, seen = [], set()
     for row in rows_of(db, "SELECT a.* FROM attachments a JOIN documents d ON d.id=a.document_id WHERE d.teacher_id=? ORDER BY a.id DESC", (user["id"],)):
         if row["document_id"] not in by_id:

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 NOTE_SQL = {
     "class": {
-        "image_columns": "PRAGMA table_info(class_note_images)",
         "add_ocr_status": "ALTER TABLE class_note_images ADD COLUMN ocr_status TEXT NOT NULL DEFAULT ''",
         "add_ocr_text": "ALTER TABLE class_note_images ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''",
         "pending_images": "SELECT i.id,i.data FROM class_note_images i JOIN class_notes n ON n.id=i.note_id WHERE n.teacher_id=? AND i.ocr_status='' ORDER BY i.id DESC LIMIT 60",
@@ -21,7 +20,6 @@ NOTE_SQL = {
         "delete_image": "DELETE FROM class_note_images WHERE id=?",
     },
     "document": {
-        "image_columns": "PRAGMA table_info(document_note_images)",
         "add_ocr_status": "ALTER TABLE document_note_images ADD COLUMN ocr_status TEXT NOT NULL DEFAULT ''",
         "add_ocr_text": "ALTER TABLE document_note_images ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''",
         "pending_images": "SELECT i.id,i.data FROM document_note_images i JOIN document_notes n ON n.id=i.note_id WHERE n.teacher_id=? AND i.ocr_status='' ORDER BY i.id DESC LIMIT 60",

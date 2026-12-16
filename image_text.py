@@ -12,11 +12,13 @@ import subprocess
 import threading
 from pathlib import Path
 
+import database
 from note_queries import NOTE_SQL
 
 HOME = Path(os.environ.get("SMART_HUB_OCR") or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "SmartTeacherHub" / "ocr")
 WORKER = Path(__file__).resolve().parent / "ocr_worker.py"
 KINDS = ("class", "document")
+IMAGE_TABLES = {"class": "class_note_images", "document": "document_note_images"}
 BATCH = 8
 TIMEOUT = 180
 LOCK = threading.Lock()
@@ -44,7 +46,7 @@ def run_engine(images: list[tuple[str, bytes]]) -> dict[str, dict]:
 
 def migrate(db: sqlite3.Connection) -> None:
     for kind in KINDS:
-        columns = {row["name"] for row in db.execute(NOTE_SQL[kind]["image_columns"])}
+        columns = database.columns(db, IMAGE_TABLES[kind])
         if "ocr_status" not in columns:
             db.execute(NOTE_SQL[kind]["add_ocr_status"])
             db.execute(NOTE_SQL[kind]["add_ocr_text"])

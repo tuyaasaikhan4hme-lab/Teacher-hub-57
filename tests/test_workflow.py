@@ -22,10 +22,21 @@ PASSWORD = secrets.token_urlsafe(16)
 os.environ["SMART_HUB_DEMO"] = "1"
 os.environ["SMART_HUB_DEMO_PASSWORD"] = PASSWORD
 
+# Postgres тест бүрийн өмнө санг бүрэн цэвэрлэдэг тул DATABASE_URL-ийг хэзээ ч ашиглахгүй.
+os.environ["DATABASE_URL"] = os.environ.get("SMART_HUB_TEST_DATABASE_URL", "")
+
+import database
 import image_text
 import official
 import server
 from safe_xml import parse_xml
+
+
+def empty_postgres():
+    if database.URL:
+        with database.session() as db:
+            db.execute("DROP SCHEMA public CASCADE")
+            db.execute("CREATE SCHEMA public")
 
 
 class ApiClient:
@@ -69,6 +80,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.original_db = server.DB_PATH
         server.DB_PATH = Path(self.temp_dir.name) / "test.sqlite3"
+        empty_postgres()
         server.initialize()
         self.httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -84,6 +96,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
 
     def test_production_start_has_only_the_configured_administrator(self):
         server.DB_PATH = Path(self.temp_dir.name) / "new" / "live.sqlite3"
+        empty_postgres()
         with unittest.mock.patch.dict(os.environ, {"SMART_HUB_DEMO": "", "SMART_HUB_ADMIN_PASSWORD": ""}):
             with self.assertRaises(SystemExit):
                 server.initialize()
@@ -108,6 +121,30 @@ class WorkflowIntegrationTests(unittest.TestCase):
                 parse_xml(hostile)
         with self.assertRaises(ET.ParseError):
             parse_xml(b"<a>")
+
+    def test_postgres_settings_and_parameters(self):
+        self.assertEqual(database.numbered("SELECT '?' WHERE a=? AND b='it''s ?' AND c=?", (1, 2)), ("SELECT '?' WHERE a=:p0 AND b='it''s ?' AND c=:p1", {"p0": 1, "p1": 2}))
+        with self.assertRaises(ValueError):
+            database.numbered("SELECT ?", ())
+        found = database.settings("postgres://hub:a%40b@db.example:6432/site?sslmode=require")
+        self.assertEqual((found["user"], found["password"], found["host"], found["port"], found["database"], found["ssl_context"]), ("hub", "a@b", "db.example", 6432, "site", True))
+        with self.assertRaises(SystemExit):
+            database.settings("mysql://hub@db/site")
+        row = database.Row(["id", "name"], [7, "Сарнай"])
+        self.assertEqual((row["name"], row[0], dict(row), tuple(row), dict([row])), ("Сарнай", 7, {"id": 7, "name": "Сарнай"}, (7, "Сарнай"), {7: "Сарнай"}))
+
+    def test_failed_request_leaves_nothing_behind(self):
+        with self.assertRaises(RuntimeError):
+            with server.connect() as db:
+                db.execute("UPDATE users SET full_name='Өөрчилсөн'")
+                raise RuntimeError
+        admin = ApiClient(self.base_url)
+        admin.login("sysadmin", PASSWORD)
+        self.assertNotIn("Өөрчилсөн", [item["name"] for item in admin.request("/api/users")])
+        new_user = {"username": "davhar@moes.edu.mn", "name": "Давхар", "password": PASSWORD}
+        admin.request("/api/users", "POST", new_user, expected=201)
+        admin.request("/api/users", "POST", new_user, expected=409)
+        admin.request("/api/requirements", "POST", {"title": "Тест", "document_type": "Бусад", "teacher_id": "буруу"}, expected=400)
 
     def test_document_list_filters(self):
         admin = ApiClient(self.base_url)

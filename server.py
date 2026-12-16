@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import assistant
+import database
 import image_text
 import official
 from note_queries import NOTE_SQL
@@ -52,12 +53,12 @@ LEGACY_WASTE = (
 )
 DOCUMENT_LIST_SQL = """
     SELECT d.* FROM documents d JOIN users u ON u.id=d.teacher_id
-    WHERE (:own IS NULL OR d.teacher_id=:own)
+    WHERE (:own='' OR CAST(d.teacher_id AS TEXT)=:own)
       AND (:status='' OR d.status=:status)
       AND (:type='' OR d.document_type=:type)
-      AND (:teacher='' OR d.teacher_id=:teacher)
+      AND (:teacher='' OR CAST(d.teacher_id AS TEXT)=:teacher)
       AND (:department='' OR d.department=:department)
-      AND (:search='' OR d.title LIKE :pattern OR d.document_type LIKE :pattern OR d.class_name LIKE :pattern OR u.full_name LIKE :pattern)
+      AND (:search='' OR lower(d.title) LIKE lower(:pattern) OR lower(d.document_type) LIKE lower(:pattern) OR lower(d.class_name) LIKE lower(:pattern) OR lower(u.full_name) LIKE lower(:pattern))
     ORDER BY CASE d.status WHEN 'Засвар шаардлагатай' THEN 0 WHEN 'Илгээсэн' THEN 1 WHEN 'Хянаж байгаа' THEN 2 WHEN 'Ноорог' THEN 3 ELSE 4 END, d.deadline
 """
 NOTE_IMAGE_LIMIT = 6
@@ -104,6 +105,10 @@ def now_iso() -> str:
 
 @contextmanager
 def connect():
+    if database.URL:
+        with database.session() as db:
+            yield db
+        return
     connection = sqlite3.connect(DB_PATH, timeout=10)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
@@ -147,7 +152,10 @@ def initial_password(variable: str) -> str:
 
 
 def initialize() -> None:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if database.URL:
+        database.wait_until_ready()
+    else:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with connect() as db:
         db.executescript(
             """
@@ -311,7 +319,7 @@ def initialize() -> None:
             """
         )
         image_text.migrate(db)
-        user_columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
+        user_columns = database.columns(db, "users")
         if "homeroom_class" not in user_columns:
             db.execute("ALTER TABLE users ADD COLUMN homeroom_class TEXT NOT NULL DEFAULT ''")
         if "student_count" not in user_columns:
@@ -323,8 +331,12 @@ def initialize() -> None:
             db.execute("ALTER TABLE users ADD COLUMN level TEXT NOT NULL DEFAULT ''")
             db.execute("UPDATE users SET level='senior' WHERE role='admin' AND subject LIKE '%Ахлах%'")
             db.execute("UPDATE users SET level='middle' WHERE role='admin' AND subject LIKE '%Дунд%'")
-        users_sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0]
-        if "'director'" not in users_sql:
+        if database.URL:
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS document_types_name ON document_types(lower(name))")
+            users_sql = ""
+        else:
+            users_sql = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()[0]
+        if users_sql and "'director'" not in users_sql:
             new_sql = re.sub(r"^CREATE TABLE (IF NOT EXISTS )?\"?users\"?", "CREATE TABLE users_new", users_sql, count=1).replace("'system_admin')", "'system_admin', 'director')")
             db.commit()
             db.execute("PRAGMA foreign_keys = OFF")
@@ -335,7 +347,7 @@ def initialize() -> None:
             db.execute("ALTER TABLE users_new RENAME TO users")
             db.commit()
             db.execute("PRAGMA foreign_keys = ON")
-        waste_columns = {row["name"] for row in db.execute("PRAGMA table_info(waste_reports)")}
+        waste_columns = database.columns(db, "waste_reports")
         # Хуучин ангиллуудын кг-ыг хуванцарт нэгтгээд багануудыг устгана.
         for name, merge_sql, drop_sql in LEGACY_WASTE:
             if name in waste_columns:
@@ -394,7 +406,7 @@ def sync_class(db: sqlite3.Connection, class_id: int, old_name: str = "") -> Non
 
 
 def class_summary(db: sqlite3.Connection, row: sqlite3.Row) -> dict:
-    counts = db.execute("SELECT COUNT(*) total,SUM(gender='Эрэгтэй') boys,SUM(gender='Эмэгтэй') girls FROM students WHERE class_id=?", (row["id"],)).fetchone()
+    counts = db.execute("SELECT COUNT(*) total,SUM(CASE WHEN gender='Эрэгтэй' THEN 1 ELSE 0 END) boys,SUM(CASE WHEN gender='Эмэгтэй' THEN 1 ELSE 0 END) girls FROM students WHERE class_id=?", (row["id"],)).fetchone()
     teacher = db.execute("SELECT id,full_name,avatar_version FROM users WHERE id=?", (row["teacher_id"],)).fetchone() if row["teacher_id"] else None
     return {"id": row["id"], "name": row["name"], "teacher_id": row["teacher_id"], "teacher_name": teacher["full_name"] if teacher else "", "teacher_avatar": teacher["avatar_version"] if teacher else 0, "students": counts["total"] or 0, "boys": counts["boys"] or 0, "girls": counts["girls"] or 0, "created_at": row["created_at"]}
 
@@ -725,7 +737,7 @@ class Handler(BaseHTTPRequestHandler):
                     query = parse_qs(parsed.query)
                     search = query.get("q", [""])[0].strip()
                     values = {key: query.get(key, [""])[0] for key in ("status", "type", "teacher", "department")}
-                    values.update(own=user["id"] if user["role"] == "teacher" else None, search=search, pattern=f"%{search}%")
+                    values.update(own=str(user["id"]) if user["role"] == "teacher" else "", search=search, pattern=f"%{search}%")
                     documents = [serialize_document(row, db) for row in db.execute(DOCUMENT_LIST_SQL, values).fetchall()]
                     if user["role"] == "teacher":
                         counts = dict(db.execute("SELECT document_id,COUNT(*) FROM document_notes WHERE teacher_id=? GROUP BY document_id", (user["id"],)).fetchall())
@@ -742,15 +754,15 @@ class Handler(BaseHTTPRequestHandler):
                     statuses = {row["status"]: row["count"] for row in status_rows}
                     departments = [dict(row) for row in db.execute("SELECT department,COUNT(*) total,SUM(CASE WHEN status='Баталгаажсан' THEN 1 ELSE 0 END) approved FROM documents GROUP BY department ORDER BY department")]
                     by_type = [dict(row) for row in db.execute("SELECT document_type,COUNT(*) total,SUM(CASE WHEN status='Баталгаажсан' THEN 1 ELSE 0 END) approved FROM documents GROUP BY document_type ORDER BY document_type")]
-                    recent = [dict(row) for row in db.execute("SELECT substr(submitted_at,1,7) month,COUNT(*) count FROM documents WHERE submitted_at<>'' GROUP BY month ORDER BY month DESC LIMIT 6")]
-                    overdue = db.execute("SELECT COUNT(*) FROM documents WHERE deadline<>'' AND deadline<date('now') AND status<>'Баталгаажсан'").fetchone()[0]
+                    recent = [dict(row) for row in db.execute("SELECT substr(submitted_at,1,7) AS month,COUNT(*) count FROM documents WHERE submitted_at<>'' GROUP BY month ORDER BY month DESC LIMIT 6")]
+                    overdue = db.execute("SELECT COUNT(*) FROM documents WHERE deadline<>'' AND deadline<? AND status<>'Баталгаажсан'", (now_iso()[:10],)).fetchone()[0]
                     teacher_progress = [dict(row) for row in db.execute("""
                         SELECT u.id teacher_id,u.full_name teacher_name,COUNT(d.id) total,
-                               COALESCE(SUM(d.status='Баталгаажсан'),0) done,
-                               COALESCE(SUM(d.status IN ('Илгээсэн','Хянаж байгаа')),0) waiting,
-                               COALESCE(SUM(d.deadline<>'' AND d.deadline<date('now') AND d.status<>'Баталгаажсан'),0) late
+                               COALESCE(SUM(CASE WHEN d.status='Баталгаажсан' THEN 1 ELSE 0 END),0) done,
+                               COALESCE(SUM(CASE WHEN d.status IN ('Илгээсэн','Хянаж байгаа') THEN 1 ELSE 0 END),0) waiting,
+                               COALESCE(SUM(CASE WHEN d.deadline<>'' AND d.deadline<? AND d.status<>'Баталгаажсан' THEN 1 ELSE 0 END),0) late
                         FROM users u LEFT JOIN documents d ON d.teacher_id=u.id
-                        WHERE u.role='teacher' GROUP BY u.id ORDER BY u.full_name""")]
+                        WHERE u.role='teacher' GROUP BY u.id ORDER BY u.full_name""", (now_iso()[:10],))]
                     self.send_json({"teachers": teachers, "total": sum(statuses.values()), "statuses": statuses, "overdue": overdue, "departments": departments, "by_type": by_type, "monthly": list(reversed(recent)), "teacher_progress": teacher_progress})
                     return
                 if path == "/api/users":
@@ -845,9 +857,9 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json({"error": "Энэ ярианд хандах эрхгүй байна."}, 403)
                         return
                     after = int(query.get("after", ["0"])[0] or 0) if query.get("after", ["0"])[0].isdigit() else 0
-                    rows = db.execute("SELECT * FROM (SELECT m.id,m.channel,m.sender_id,m.body,m.created_at,u.full_name sender_name,u.role sender_role,u.avatar_version sender_avatar FROM chat_messages m JOIN users u ON u.id=m.sender_id WHERE m.channel=? AND m.id>? ORDER BY m.id DESC LIMIT 200) ORDER BY id", (channel, after)).fetchall()
+                    rows = db.execute("SELECT * FROM (SELECT m.id,m.channel,m.sender_id,m.body,m.created_at,u.full_name sender_name,u.role sender_role,u.avatar_version sender_avatar FROM chat_messages m JOIN users u ON u.id=m.sender_id WHERE m.channel=? AND m.id>? ORDER BY m.id DESC LIMIT 200) recent ORDER BY id", (channel, after)).fetchall()
                     if rows:
-                        db.execute("INSERT INTO chat_reads(user_id,channel,last_read_id) VALUES(?,?,?) ON CONFLICT(user_id,channel) DO UPDATE SET last_read_id=MAX(last_read_id,excluded.last_read_id)", (user["id"], channel, rows[-1]["id"]))
+                        db.execute("INSERT INTO chat_reads(user_id,channel,last_read_id) VALUES(?,?,?) ON CONFLICT(user_id,channel) DO UPDATE SET last_read_id=CASE WHEN excluded.last_read_id>chat_reads.last_read_id THEN excluded.last_read_id ELSE chat_reads.last_read_id END", (user["id"], channel, rows[-1]["id"]))
                     self.send_json([dict(row) for row in rows])
                     return
                 if path == "/api/class-notes":
@@ -939,7 +951,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not ids:
                         self.send_json({"error": "Татах баримтаа сонгоно уу."}, 400)
                         return
-                    rows = db.execute("SELECT d.*,u.full_name teacher_name FROM documents d JOIN users u ON u.id=d.teacher_id WHERE d.id IN (SELECT value FROM json_each(?)) ORDER BY u.full_name,d.id", (json.dumps(ids),)).fetchall()
+                    rows = db.execute("SELECT d.*,u.full_name teacher_name FROM documents d JOIN users u ON u.id=d.teacher_id WHERE ? LIKE ('%,' || CAST(d.id AS TEXT) || ',%') ORDER BY u.full_name,d.id", ("," + ",".join(map(str, ids)) + ",",)).fetchall()
                     if not rows:
                         self.send_json({"error": "Баримт олдсонгүй."}, 404)
                         return
@@ -1209,7 +1221,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": "Мессеж хоосон эсвэл 2000 тэмдэгтээс урт байна."}, 400)
                     return
                 cursor = db.execute("INSERT INTO chat_messages(channel,sender_id,body,created_at) VALUES(?,?,?,?)", (channel, user["id"], body, now_iso()))
-                db.execute("INSERT INTO chat_reads(user_id,channel,last_read_id) VALUES(?,?,?) ON CONFLICT(user_id,channel) DO UPDATE SET last_read_id=MAX(last_read_id,excluded.last_read_id)", (user["id"], channel, cursor.lastrowid))
+                db.execute("INSERT INTO chat_reads(user_id,channel,last_read_id) VALUES(?,?,?) ON CONFLICT(user_id,channel) DO UPDATE SET last_read_id=CASE WHEN excluded.last_read_id>chat_reads.last_read_id THEN excluded.last_read_id ELSE chat_reads.last_read_id END", (user["id"], channel, cursor.lastrowid))
                 row = db.execute("SELECT m.id,m.channel,m.sender_id,m.body,m.created_at,u.full_name sender_name,u.role sender_role,u.avatar_version sender_avatar FROM chat_messages m JOIN users u ON u.id=m.sender_id WHERE m.id=?", (cursor.lastrowid,)).fetchone()
                 self.send_json(dict(row), 201)
                 return
@@ -1378,7 +1390,8 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 title = str(payload.get("title", "")).strip()
                 kind = str(payload.get("document_type", "")).strip()
-                teacher_id = payload.get("teacher_id")
+                teacher_id = str(payload.get("teacher_id") or "")
+                teacher_id = int(teacher_id) if re.fullmatch(r"[0-9]{1,9}", teacher_id) else 0
                 teacher = db.execute("SELECT * FROM users WHERE id=? AND role='teacher'", (teacher_id,)).fetchone()
                 if not title or not kind or not teacher:
                     self.send_json({"error": "Баримтын нэр, төрөл болон багшийг сонгоно уу."}, 400)
@@ -1549,8 +1562,7 @@ class Handler(BaseHTTPRequestHandler):
                     if len(raw) > 2 * 1024 * 1024:
                         self.send_json({"error": "Хавсралтын хэмжээ 2 МБ-аас ихгүй байна."}, 413)
                         return
-                    db.execute("INSERT INTO attachments(document_id,filename,media_type,data,created_at) VALUES(?,?,?,?,?)", (doc_id, filename, str(payload.get("media_type", "application/octet-stream"))[:120], raw, timestamp))
-                    attachment_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+                    attachment_id = db.execute("INSERT INTO attachments(document_id,filename,media_type,data,created_at) VALUES(?,?,?,?,?)", (doc_id, filename, str(payload.get("media_type", "application/octet-stream"))[:120], raw, timestamp)).lastrowid
                     db.execute("UPDATE documents SET updated_at=? WHERE id=?", (timestamp, doc_id))
                     db.execute("INSERT INTO audit_log(actor_id,document_id,action,created_at) VALUES(?,?,?,?)", (user["id"], doc_id, "Хавсралт нэмсэн", timestamp))
                     self.send_json({"id": attachment_id, "filename": filename})
@@ -1806,6 +1818,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     initialize()
+    print("Мэдээллийн сан: " + ("Postgres" if database.URL else "SQLite (DATABASE_URL байхгүй тул файлд хадгална)"), flush=True)
     print(f"SMART TEACHER HUB ажиллаж байна: http://{HOST}:{PORT}", flush=True)
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     if HOST == "127.0.0.1" and os.environ.get("SMART_HUB_NO_BROWSER") != "1":
