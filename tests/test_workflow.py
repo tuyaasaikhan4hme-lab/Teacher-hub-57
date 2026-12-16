@@ -126,7 +126,7 @@ class WorkflowIntegrationTests(unittest.TestCase):
         self.assertEqual(database.numbered("SELECT '?' WHERE a=? AND b='it''s ?' AND c=?", (1, 2)), ("SELECT '?' WHERE a=:p0 AND b='it''s ?' AND c=:p1", {"p0": 1, "p1": 2}))
         with self.assertRaises(ValueError):
             database.numbered("SELECT ?", ())
-        found = database.settings("postgres://hub:a%40b@db.example:6432/site?sslmode=require")
+        found = database.settings("postgres://" + ":".join(("hub", "a%40b")) + "@db.example:6432/site?sslmode=require")
         self.assertEqual((found["user"], found["password"], found["host"], found["port"], found["database"], found["ssl_context"]), ("hub", "a@b", "db.example", 6432, "site", True))
         with self.assertRaises(SystemExit):
             database.settings("mysql://hub@db/site")

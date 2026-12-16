@@ -141,7 +141,7 @@ class Database:
 def settings(url: str) -> dict:
     parsed = urlparse(url)
     if parsed.scheme not in ("postgres", "postgresql") or not parsed.hostname:
-        raise SystemExit("DATABASE_URL нь postgresql://хэрэглэгч:нууц_үг@хаяг:порт/сан хэлбэртэй байна.")
+        raise SystemExit("DATABASE_URL буруу байна. Postgres үүсгэхэд өгсөн, postgresql:// гэж эхэлсэн хаягийг бүтнээр нь тавина уу.")
     result = {"user": unquote(parsed.username or "postgres"), "password": unquote(parsed.password or ""), "host": parsed.hostname,
               "port": parsed.port or 5432, "database": unquote(parsed.path.lstrip("/")) or "postgres", "timeout": 30}
     mode = parse_qs(parsed.query).get("sslmode", ["prefer"])[0]
