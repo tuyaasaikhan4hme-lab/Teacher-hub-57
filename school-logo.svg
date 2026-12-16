@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 576" role="img" aria-labelledby="title description">
+  <title id="title">Нийслэлийн 57-р сургуулийн эмблем</title>
+  <desc id="description">Улаан хүрээ, цэнхэр талбар, алтан соёмбо, нээлттэй ном бүхий сургуулийн эмблем.</desc>
+  <defs>
+    <path id="left-arc" d="M58 211C82 139 125 94 190 72" />
+    <path id="right-arc" d="M386 72C451 94 494 139 518 211" />
+    <path id="bottom-arc" d="M74 397C139 491 437 491 502 397" />
+  </defs>
+  <path fill="#ed1239" d="M288 8c57 0 103 31 130 77 52-9 108 17 133 67 35 67 10 168-29 238-42 74-103 126-196 177-23 13-51 13-74 0-93-51-154-103-196-177C17 320-8 219 27 152c25-50 81-76 133-67C185 39 231 8 288 8Z" />
+  <path fill="#04aaf0" d="M288 29c47 0 84 25 110 66 45-8 91 14 112 57 28 56 8 145-28 210-37 66-94 117-182 164-8 5-16 7-24 7s-16-2-24-7c-88-47-145-98-182-164-36-65-56-154-28-210 21-43 67-65 112-57 26-41 63-66 110-66Z" />
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="11" paint-order="stroke">
+    <text fill="#fff" stroke="#15191b" stroke-width="2.5" font-family="Arial,sans-serif" font-size="25" font-weight="800" letter-spacing="1.5"><textPath href="#left-arc" startOffset="4%">НИЙСЛЭЛИЙН</textPath></text>
+    <text fill="#fff" stroke="#15191b" stroke-width="2.5" font-family="Arial,sans-serif" font-size="25" font-weight="800" letter-spacing="1.5"><textPath href="#right-arc" startOffset="4%">ТЭРГҮҮНИЙ</textPath></text>
+    <text fill="#fff" stroke="#15191b" stroke-width="2.5" font-family="Arial,sans-serif" font-size="21" font-weight="800" letter-spacing=".6"><textPath href="#bottom-arc" startOffset="3%">57 ДУГААР БҮРЭН ДУНД СУРГУУЛЬ</textPath></text>
+  </g>
+  <g fill="#ffe600" stroke="#ffe600" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M288 38c-14 13-14 25 0 32 14-7 14-19 0-32Z" />
+    <circle cx="288" cy="80" r="13" />
+    <path d="M270 96h36v9h-36zm5 12h26v11h-26zm-9 14h44v9h-44z" />
+    <path d="M275 134h26v42h-26z" />
+    <circle cx="288" cy="147" r="7" fill="#04aaf0" stroke-width="4" />
+    <path d="M266 179h44v7h-44zm8 11h28v7h-28z" />
+  </g>
+  <g fill="none" stroke="#173eae" stroke-linecap="round" stroke-linejoin="round" stroke-width="5">
+    <circle cx="204" cy="202" r="25" />
+    <path d="M180 199c3-25 42-34 50-5m-39 5c2 9 8 14 16 15m-9-8 5 1m-34 33c4-17 18-27 34-27m-25 1c-11 8-17 16-18 30m43-28c11 6 18 13 21 23" />
+    <circle cx="372" cy="202" r="25" />
+    <path d="M348 199c3-25 42-34 50-5m-39 5c2 9 8 14 16 15m-9-8 5 1m-34 33c4-17 18-27 34-27m-25 1c-11 8-17 16-18 30m43-28c11 6 18 13 21 23" />
+  </g>
+  <g fill="#fff" stroke="#111" stroke-linejoin="round" stroke-width="9">
+    <path d="M146 263c28-9 58-7 88 4l54 35 54-35c30-11 60-13 88-4v133c-32-10-62-7-92 5l-50 34-50-34c-30-12-60-15-92-5Z" />
+    <path d="M288 301v133m-55-34V268m110 132V268" fill="none" stroke-width="5" />
+    <path d="M132 272v120m300-120v120" fill="none" stroke-width="7" />
+  </g>
+  <text x="174" y="372" fill="#173eae" font-family="Arial,sans-serif" font-size="91" font-weight="900" transform="rotate(8 174 372)">А</text>
+  <text x="316" y="370" fill="#173eae" font-family="Arial,sans-serif" font-size="88" font-weight="900" transform="rotate(-8 316 370)">Я</text>
+</svg>
