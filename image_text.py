@@ -12,6 +12,8 @@ import subprocess
 import threading
 from pathlib import Path
 
+from note_queries import NOTE_SQL
+
 HOME = Path(os.environ.get("SMART_HUB_OCR") or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "SmartTeacherHub" / "ocr")
 WORKER = Path(__file__).resolve().parent / "ocr_worker.py"
 KINDS = ("class", "document")
@@ -42,10 +44,10 @@ def run_engine(images: list[tuple[str, bytes]]) -> dict[str, dict]:
 
 def migrate(db: sqlite3.Connection) -> None:
     for kind in KINDS:
-        columns = {row["name"] for row in db.execute(f"PRAGMA table_info({kind}_note_images)")}
+        columns = {row["name"] for row in db.execute(NOTE_SQL[kind]["image_columns"])}
         if "ocr_status" not in columns:
-            db.execute(f"ALTER TABLE {kind}_note_images ADD COLUMN ocr_status TEXT NOT NULL DEFAULT ''")
-            db.execute(f"ALTER TABLE {kind}_note_images ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''")
+            db.execute(NOTE_SQL[kind]["add_ocr_status"])
+            db.execute(NOTE_SQL[kind]["add_ocr_text"])
 
 
 def read_pending(db: sqlite3.Connection, teacher_id: int) -> bool:
@@ -55,13 +57,13 @@ def read_pending(db: sqlite3.Connection, teacher_id: int) -> bool:
     with LOCK:
         pending = []
         for kind in KINDS:
-            pending.extend((f"{kind}-{row['id']}", row["data"]) for row in db.execute(f"SELECT i.id,i.data FROM {kind}_note_images i JOIN {kind}_notes n ON n.id=i.note_id WHERE n.teacher_id=? AND i.ocr_status='' ORDER BY i.id DESC LIMIT 60", (teacher_id,)).fetchall())
+            pending.extend((f"{kind}-{row['id']}", row["data"]) for row in db.execute(NOTE_SQL[kind]["pending_images"], (teacher_id,)).fetchall())
         try:
             for start in range(0, len(pending), BATCH):
                 for key, result in run_engine(pending[start:start + BATCH]).items():
                     kind, image_id = key.split("-")
                     if kind in KINDS:
-                        db.execute(f"UPDATE {kind}_note_images SET ocr_status=?,ocr_text=? WHERE id=?", ("read" if result.get("ok") else "failed", str(result.get("text", ""))[:3000], int(image_id)))
+                        db.execute(NOTE_SQL[kind]["save_ocr"], ("read" if result.get("ok") else "failed", str(result.get("text", ""))[:3000], int(image_id)))
                 db.commit()
         except (subprocess.SubprocessError, RuntimeError, OSError, ValueError):
             return False

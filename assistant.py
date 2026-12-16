@@ -22,6 +22,8 @@ import zipfile
 from datetime import date, timedelta
 
 import official
+from note_queries import NOTE_SQL
+from safe_xml import parse_xml
 
 SECTION_KEYS = ("goal", "activities", "results", "evidence", "next_actions")
 COMPOSED_NOTE = "Ухаалаг туслах боловсруулсан ноорог"
@@ -124,7 +126,7 @@ def _marked_styles(archive: zipfile.ZipFile) -> set[int]:
     """Будсан (цагаан биш дэвсгэртэй) нүдний загварын дугаарууд."""
     if "xl/styles.xml" not in archive.namelist():
         return set()
-    root = ET.fromstring(archive.read("xl/styles.xml"))
+    root = parse_xml(archive.read("xl/styles.xml"))
     filled = []
     for fill in root.findall(f"{SHEET}fills/{SHEET}fill"):
         pattern = fill.find(f"{SHEET}patternFill")
@@ -154,12 +156,12 @@ def read_workbook(raw: bytes) -> list[list[dict[int, tuple[str, bool]]]]:
         names = set(archive.namelist())
         shared = []
         if "xl/sharedStrings.xml" in names:
-            shared = ["".join(node.text or "" for node in item.iter(f"{SHEET}t")) for item in ET.fromstring(archive.read("xl/sharedStrings.xml")).findall(f"{SHEET}si")]
+            shared = ["".join(node.text or "" for node in item.iter(f"{SHEET}t")) for item in parse_xml(archive.read("xl/sharedStrings.xml")).findall(f"{SHEET}si")]
         marked = _marked_styles(archive)
         sheets = []
         for name in sorted(item for item in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", item))[:8]:
             rows = []
-            for row in ET.fromstring(archive.read(name)).iterfind(f"{SHEET}sheetData/{SHEET}row"):
+            for row in parse_xml(archive.read(name)).iterfind(f"{SHEET}sheetData/{SHEET}row"):
                 cells = {}
                 for position, cell in enumerate(row.findall(f"{SHEET}c")):
                     kind, value = cell.get("t", ""), cell.find(f"{SHEET}v")
@@ -266,7 +268,7 @@ def week_schedule(rows) -> list[str]:
 
 def docx_lines(raw: bytes) -> list[str]:
     with _open_zip(raw) as archive:
-        root = ET.fromstring(archive.read("word/document.xml"))
+        root = parse_xml(archive.read("word/document.xml"))
     text_of = lambda node: squash("".join((part.text or "") if part.tag == f"{WORD}t" else " " for part in node.iter() if part.tag in (f"{WORD}t", f"{WORD}tab", f"{WORD}br")))
     lines = []
     for block in root.find(f"{WORD}body"):
@@ -334,7 +336,7 @@ def read_attachment(filename: str, raw: bytes) -> dict:
             with _open_zip(raw) as archive:
                 slides = sorted((name for name in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)), key=lambda name: int(re.search(r"\d+", name).group()))
                 for name in slides[:60]:
-                    for paragraph in ET.fromstring(archive.read(name)).iter(f"{DRAWING}p"):
+                    for paragraph in parse_xml(archive.read(name)).iter(f"{DRAWING}p"):
                         text = squash("".join(node.text or "" for node in paragraph.iter(f"{DRAWING}t")))
                         if text:
                             found["lines"].append(text)
@@ -483,7 +485,7 @@ def gather_teacher(db, user, start: date, end: date, class_name: str, include_de
     images = {}
     for kind, notes in (("class", class_notes), ("document", document_notes)):
         for note in notes:
-            images[(kind, note["id"])] = rows_of(db, f"SELECT id,ocr_status,ocr_text FROM {kind}_note_images WHERE note_id=? ORDER BY id", (note["id"],))
+            images[(kind, note["id"])] = rows_of(db, NOTE_SQL[kind]["image_texts"], (note["id"],))
     waste = [row for row in rows_of(db, "SELECT * FROM waste_reports WHERE teacher_id=? AND report_date BETWEEN ? AND ? ORDER BY report_date", (user["id"], start.isoformat(), end.isoformat())) if not wanted or class_key(row["class_name"]) == wanted]
     school_class = db.execute("SELECT * FROM classes WHERE teacher_id=?", (user["id"],)).fetchone()
     students = None

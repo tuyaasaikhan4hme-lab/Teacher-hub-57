@@ -9,7 +9,9 @@ import threading
 import unittest
 import unittest.mock
 import urllib.error
+import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -23,6 +25,7 @@ os.environ["SMART_HUB_DEMO_PASSWORD"] = PASSWORD
 import image_text
 import official
 import server
+from safe_xml import parse_xml
 
 
 class ApiClient:
@@ -95,11 +98,34 @@ class WorkflowIntegrationTests(unittest.TestCase):
         client.request("/api/login", "POST_LOGIN", {"username": "sysadmin", "password": PASSWORD}, expected=401)
         self.assertEqual(client.login("sysadmin", live_password)["role"], "system_admin")
 
+    def test_uploaded_xml_keeps_names_and_refuses_entities(self):
+        sample = '<a xmlns="urn:x" xmlns:r="urn:r" r:id="7" plain="1"><b>Сайн &amp; уу</b> сүүл<c/></a>'.encode()
+        root = parse_xml(sample)
+        self.assertEqual((root.tag, root.attrib), ("{urn:x}a", {"{urn:r}id": "7", "plain": "1"}))
+        self.assertEqual([(node.tag, node.text, node.tail) for node in root], [("{urn:x}b", "Сайн & уу", " сүүл"), ("{urn:x}c", None, None)])
+        for hostile in (b'<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>', b'<!DOCTYPE a SYSTEM "file:///etc/passwd"><a/>'):
+            with self.assertRaises(ValueError):
+                parse_xml(hostile)
+        with self.assertRaises(ET.ParseError):
+            parse_xml(b"<a>")
+
+    def test_document_list_filters(self):
+        admin = ApiClient(self.base_url)
+        admin.login("sysadmin", PASSWORD)
+        everything = admin.request("/api/documents")
+        self.assertGreater(len(everything), 1)
+        for key, field in (("status", "status"), ("type", "document_type"), ("teacher", "teacher_id"), ("department", "department")):
+            wanted = everything[0][field]
+            found = admin.request(f"/api/documents?{urllib.parse.urlencode({key: wanted})}")
+            self.assertEqual({item["id"] for item in found}, {item["id"] for item in everything if item[field] == wanted})
+        hostile = urllib.parse.urlencode({"q": "' OR 1=1 --"})
+        self.assertEqual(admin.request(f"/api/documents?{hostile}"), [])
+
     def test_cookie_is_secure_and_origin_is_checked_behind_https_proxy(self):
         def login(origin):
             request = urllib.request.Request(self.base_url + "/api/login", method="POST", data=json.dumps({"username": "admin", "password": PASSWORD}).encode(),
                                              headers={"Origin": origin, "X-Forwarded-Host": "hub.example.mn", "X-Forwarded-Proto": "https"})
-            return urllib.request.urlopen(request)
+            return ApiClient(self.base_url).opener.open(request)
         with login("https://hub.example.mn") as response:
             self.assertIn("; Secure", response.headers["Set-Cookie"])
         with self.assertRaises(urllib.error.HTTPError) as caught:

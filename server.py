@@ -24,6 +24,8 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 import assistant
 import image_text
 import official
+from note_queries import NOTE_SQL
+from safe_xml import parse_xml
 
 
 
@@ -40,6 +42,24 @@ PUBLIC_EXTENSIONS = {".html", ".js", ".css", ".jpg", ".jpeg", ".png", ".svg", ".
 
 
 WASTE_KINDS = ("plastic",)
+LEGACY_WASTE = (
+    ("paper", "UPDATE waste_reports SET plastic=plastic+paper", "ALTER TABLE waste_reports DROP COLUMN paper"),
+    ("glass", "UPDATE waste_reports SET plastic=plastic+glass", "ALTER TABLE waste_reports DROP COLUMN glass"),
+    ("metal", "UPDATE waste_reports SET plastic=plastic+metal", "ALTER TABLE waste_reports DROP COLUMN metal"),
+    ("organic", "UPDATE waste_reports SET plastic=plastic+organic", "ALTER TABLE waste_reports DROP COLUMN organic"),
+    ("other", "UPDATE waste_reports SET plastic=plastic+other", "ALTER TABLE waste_reports DROP COLUMN other"),
+    ("hazardous", "UPDATE waste_reports SET plastic=plastic+hazardous", "ALTER TABLE waste_reports DROP COLUMN hazardous"),
+)
+DOCUMENT_LIST_SQL = """
+    SELECT d.* FROM documents d JOIN users u ON u.id=d.teacher_id
+    WHERE (:own IS NULL OR d.teacher_id=:own)
+      AND (:status='' OR d.status=:status)
+      AND (:type='' OR d.document_type=:type)
+      AND (:teacher='' OR d.teacher_id=:teacher)
+      AND (:department='' OR d.department=:department)
+      AND (:search='' OR d.title LIKE :pattern OR d.document_type LIKE :pattern OR d.class_name LIKE :pattern OR u.full_name LIKE :pattern)
+    ORDER BY CASE d.status WHEN 'Засвар шаардлагатай' THEN 0 WHEN 'Илгээсэн' THEN 1 WHEN 'Хянаж байгаа' THEN 2 WHEN 'Ноорог' THEN 3 ELSE 4 END, d.deadline
+"""
 NOTE_IMAGE_LIMIT = 6
 NOTE_IMAGE_BYTES = 2 * 1024 * 1024
 AVATAR_TYPES = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"RIFF": "image/webp"}
@@ -308,15 +328,19 @@ def initialize() -> None:
             new_sql = re.sub(r"^CREATE TABLE (IF NOT EXISTS )?\"?users\"?", "CREATE TABLE users_new", users_sql, count=1).replace("'system_admin')", "'system_admin', 'director')")
             db.commit()
             db.execute("PRAGMA foreign_keys = OFF")
-            db.executescript(f"BEGIN; {new_sql}; INSERT INTO users_new SELECT * FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT;")
+            db.execute("BEGIN")
+            db.execute(new_sql)
+            db.execute("INSERT INTO users_new SELECT * FROM users")
+            db.execute("DROP TABLE users")
+            db.execute("ALTER TABLE users_new RENAME TO users")
+            db.commit()
             db.execute("PRAGMA foreign_keys = ON")
         waste_columns = {row["name"] for row in db.execute("PRAGMA table_info(waste_reports)")}
-        legacy_waste = [name for name in ("paper", "glass", "metal", "organic", "other", "hazardous") if name in waste_columns]
-        if legacy_waste:
-            # Хуучин ангиллуудын кг-ыг хуванцарт нэгтгээд багануудыг устгана.
-            db.execute(f"UPDATE waste_reports SET plastic = plastic + {' + '.join(legacy_waste)}")
-            for name in legacy_waste:
-                db.execute(f"ALTER TABLE waste_reports DROP COLUMN {name}")
+        # Хуучин ангиллуудын кг-ыг хуванцарт нэгтгээд багануудыг устгана.
+        for name, merge_sql, drop_sql in LEGACY_WASTE:
+            if name in waste_columns:
+                db.execute(merge_sql)
+                db.execute(drop_sql)
         empty = db.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
         if empty and not demo_mode():
             db.execute("INSERT INTO users(username,password_hash,full_name,role,department,subject) VALUES('sysadmin',?,'Системийн администратор','system_admin','Системийн удирдлага','')", (password_hash(initial_password("SMART_HUB_ADMIN_PASSWORD")),))
@@ -361,8 +385,8 @@ def initialize() -> None:
 def sync_class(db: sqlite3.Connection, class_id: int, old_name: str = "") -> None:
     item = db.execute("SELECT * FROM classes WHERE id=?", (class_id,)).fetchone()
     names = [name for name in (old_name, item["name"] if item else "") if name]
-    if names:
-        db.execute(f"UPDATE users SET homeroom_class='',student_count=0 WHERE homeroom_class IN ({','.join('?' * len(names))})", names)
+    for name in names:
+        db.execute("UPDATE users SET homeroom_class='',student_count=0 WHERE homeroom_class=?", (name,))
     if item and item["teacher_id"]:
         count = db.execute("SELECT COUNT(*) FROM students WHERE class_id=?", (class_id,)).fetchone()[0]
         db.execute("UPDATE users SET homeroom_class='',student_count=0 WHERE id<>? AND homeroom_class=?", (item["teacher_id"], item["name"]))
@@ -449,12 +473,12 @@ def read_xlsx_rows(raw: bytes, limit: int = 600) -> list[list[str]]:
             raise ValueError("Excel файл хэт том байна.")
         shared: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            for item in ET.fromstring(archive.read("xl/sharedStrings.xml")).findall("m:si", XLSX_NS):
+            for item in parse_xml(archive.read("xl/sharedStrings.xml")).findall("m:si", XLSX_NS):
                 shared.append("".join(node.text or "" for node in item.iter(f"{{{XLSX_NS['m']}}}t")))
         sheet_path = "xl/worksheets/sheet1.xml"
         if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
-            first = ET.fromstring(archive.read("xl/workbook.xml")).find("m:sheets/m:sheet", XLSX_NS)
-            rels = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+            first = parse_xml(archive.read("xl/workbook.xml")).find("m:sheets/m:sheet", XLSX_NS)
+            rels = parse_xml(archive.read("xl/_rels/workbook.xml.rels"))
             if first is not None:
                 target = next((rel.get("Target", "") for rel in rels if rel.get("Id") == first.get(REL_NS)), "")
                 if target:
@@ -463,7 +487,7 @@ def read_xlsx_rows(raw: bytes, limit: int = 600) -> list[list[str]]:
         if sheet_path not in names:
             raise ValueError("Excel файлын хуудас олдсонгүй.")
         rows: list[list[str]] = []
-        for row in ET.fromstring(archive.read(sheet_path)).iterfind("m:sheetData/m:row", XLSX_NS):
+        for row in parse_xml(archive.read(sheet_path)).iterfind("m:sheetData/m:row", XLSX_NS):
             values: dict[int, str] = {}
             for position, cell in enumerate(row.findall("m:c", XLSX_NS)):
                 kind = cell.get("t", "")
@@ -699,24 +723,10 @@ class Handler(BaseHTTPRequestHandler):
                     if not user:
                         return
                     query = parse_qs(parsed.query)
-                    conditions, values = [], []
-                    if user["role"] == "teacher":
-                        conditions.append("d.teacher_id=?")
-                        values.append(user["id"])
-                    for key, column in (("status", "d.status"), ("type", "d.document_type"), ("teacher", "d.teacher_id"), ("department", "d.department")):
-                        value = query.get(key, [""])[0]
-                        if value:
-                            conditions.append(f"{column}=?")
-                            values.append(value)
                     search = query.get("q", [""])[0].strip()
-                    if search:
-                        conditions.append("(d.title LIKE ? OR d.document_type LIKE ? OR d.class_name LIKE ? OR u.full_name LIKE ?)")
-                        values.extend([f"%{search}%"] * 4)
-                    sql = "SELECT d.* FROM documents d JOIN users u ON u.id=d.teacher_id"
-                    if conditions:
-                        sql += " WHERE " + " AND ".join(conditions)
-                    sql += " ORDER BY CASE d.status WHEN 'Засвар шаардлагатай' THEN 0 WHEN 'Илгээсэн' THEN 1 WHEN 'Хянаж байгаа' THEN 2 WHEN 'Ноорог' THEN 3 ELSE 4 END, d.deadline"
-                    documents = [serialize_document(row, db) for row in db.execute(sql, values).fetchall()]
+                    values = {key: query.get(key, [""])[0] for key in ("status", "type", "teacher", "department")}
+                    values.update(own=user["id"] if user["role"] == "teacher" else None, search=search, pattern=f"%{search}%")
+                    documents = [serialize_document(row, db) for row in db.execute(DOCUMENT_LIST_SQL, values).fetchall()]
                     if user["role"] == "teacher":
                         counts = dict(db.execute("SELECT document_id,COUNT(*) FROM document_notes WHERE teacher_id=? GROUP BY document_id", (user["id"],)).fetchall())
                         for item in documents:
@@ -778,7 +788,10 @@ class Handler(BaseHTTPRequestHandler):
                     user, _ = self.authorized(db)
                     if not user:
                         return
-                    rows = db.execute("SELECT * FROM classes" + (" WHERE teacher_id=?" if user["role"] == "teacher" else "") + " ORDER BY length(name),name", (user["id"],) if user["role"] == "teacher" else ()).fetchall()
+                    if user["role"] == "teacher":
+                        rows = db.execute("SELECT * FROM classes WHERE teacher_id=? ORDER BY length(name),name", (user["id"],)).fetchall()
+                    else:
+                        rows = db.execute("SELECT * FROM classes ORDER BY length(name),name").fetchall()
                     self.send_json([class_summary(db, row) for row in rows])
                     return
                 if path == "/api/students/template":
@@ -841,8 +854,10 @@ class Handler(BaseHTTPRequestHandler):
                     user, _ = self.authorized(db)
                     if not user:
                         return
-                    sql = "SELECT n.*,u.full_name teacher_name FROM class_notes n JOIN users u ON u.id=n.teacher_id"
-                    rows = db.execute(sql + (" WHERE n.teacher_id=?" if user["role"] == "teacher" else "") + " ORDER BY n.note_date DESC,n.id DESC LIMIT 500", (user["id"],) if user["role"] == "teacher" else ()).fetchall()
+                    if user["role"] == "teacher":
+                        rows = db.execute("SELECT n.*,u.full_name teacher_name FROM class_notes n JOIN users u ON u.id=n.teacher_id WHERE n.teacher_id=? ORDER BY n.note_date DESC,n.id DESC LIMIT 500", (user["id"],)).fetchall()
+                    else:
+                        rows = db.execute("SELECT n.*,u.full_name teacher_name FROM class_notes n JOIN users u ON u.id=n.teacher_id ORDER BY n.note_date DESC,n.id DESC LIMIT 500").fetchall()
                     self.send_json([class_note(row, db) for row in rows])
                     return
                 note_image_match = re.fullmatch(r"/api/(class|document)-note-images/(\d+)", path)
@@ -852,7 +867,7 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     # Зурагт хүүхэд байж болох тул зөвхөн тэмдэглэл бичсэн багшид өгнө.
                     kind = note_image_match.group(1)
-                    item = db.execute(f"SELECT i.media_type,i.data FROM {kind}_note_images i JOIN {kind}_notes n ON n.id=i.note_id WHERE i.id=? AND n.teacher_id=?", (note_image_match.group(2), user["id"])).fetchone()
+                    item = db.execute(NOTE_SQL[kind]["own_image"], (note_image_match.group(2), user["id"])).fetchone()
                     if not item:
                         self.send_json({"error": "Зураг олдсонгүй."}, 404)
                         return
@@ -879,8 +894,10 @@ class Handler(BaseHTTPRequestHandler):
                     user, _ = self.authorized(db)
                     if not user:
                         return
-                    sql = "SELECT w.*,u.full_name teacher_name FROM waste_reports w JOIN users u ON u.id=w.teacher_id"
-                    rows = db.execute(sql + (" WHERE w.teacher_id=?" if user["role"] == "teacher" else "") + " ORDER BY w.report_date DESC,w.id DESC LIMIT 1000", (user["id"],) if user["role"] == "teacher" else ()).fetchall()
+                    if user["role"] == "teacher":
+                        rows = db.execute("SELECT w.*,u.full_name teacher_name FROM waste_reports w JOIN users u ON u.id=w.teacher_id WHERE w.teacher_id=? ORDER BY w.report_date DESC,w.id DESC LIMIT 1000", (user["id"],)).fetchall()
+                    else:
+                        rows = db.execute("SELECT w.*,u.full_name teacher_name FROM waste_reports w JOIN users u ON u.id=w.teacher_id ORDER BY w.report_date DESC,w.id DESC LIMIT 1000").fetchall()
                     self.send_json([dict(row) for row in rows])
                     return
                 if path == "/api/document-types":
@@ -922,7 +939,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not ids:
                         self.send_json({"error": "Татах баримтаа сонгоно уу."}, 400)
                         return
-                    rows = db.execute(f"SELECT d.*,u.full_name teacher_name FROM documents d JOIN users u ON u.id=d.teacher_id WHERE d.id IN ({','.join('?' * len(ids))}) ORDER BY u.full_name,d.id", ids).fetchall()
+                    rows = db.execute("SELECT d.*,u.full_name teacher_name FROM documents d JOIN users u ON u.id=d.teacher_id WHERE d.id IN (SELECT value FROM json_each(?)) ORDER BY u.full_name,d.id", (json.dumps(ids),)).fetchall()
                     if not rows:
                         self.send_json({"error": "Баримт олдсонгүй."}, 404)
                         return
@@ -1233,7 +1250,7 @@ class Handler(BaseHTTPRequestHandler):
             note_images_match = re.fullmatch(r"/api/(class|document)-notes/(\d+)/images", path)
             if note_images_match:
                 kind = note_images_match.group(1)
-                note = db.execute(f"SELECT * FROM {kind}_notes WHERE id=? AND teacher_id=?", (note_images_match.group(2), user["id"])).fetchone()
+                note = db.execute(NOTE_SQL[kind]["own_note"], (note_images_match.group(2), user["id"])).fetchone()
                 if not note:
                     self.send_json({"error": "Тэмдэглэл олдсонгүй."}, 404)
                     return
@@ -1249,10 +1266,10 @@ class Handler(BaseHTTPRequestHandler):
                 if len(raw) > NOTE_IMAGE_BYTES:
                     self.send_json({"error": "Нэг зураг 2 МБ-аас ихгүй байна."}, 413)
                     return
-                if db.execute(f"SELECT COUNT(*) FROM {kind}_note_images WHERE note_id=?", (note["id"],)).fetchone()[0] >= NOTE_IMAGE_LIMIT:
+                if db.execute(NOTE_SQL[kind]["count_images"], (note["id"],)).fetchone()[0] >= NOTE_IMAGE_LIMIT:
                     self.send_json({"error": f"Нэг тэмдэглэлд {NOTE_IMAGE_LIMIT} хүртэл зураг хавсаргана."}, 409)
                     return
-                image_id = db.execute(f"INSERT INTO {kind}_note_images(note_id,media_type,data,created_at) VALUES(?,?,?,?)", (note["id"], media_type, raw, now_iso())).lastrowid
+                image_id = db.execute(NOTE_SQL[kind]["add_image"], (note["id"], media_type, raw, now_iso())).lastrowid
                 if kind == "class":
                     db.execute("INSERT INTO audit_log(actor_id,action,details,created_at) VALUES(?,?,?,?)", (user["id"], "Ангийн тэмдэглэлд зураг нэмсэн", f"{note['class_name']} · {note['title']}", now_iso()))
                 else:
@@ -1274,7 +1291,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not class_name or any(value < 0 or value > 1000 for value in amounts) or not sum(amounts):
                     self.send_json({"error": "Ангилсан хуванцарын кг-ыг (0–1000) оруулна уу."}, 400)
                     return
-                cursor = db.execute(f"INSERT INTO waste_reports(teacher_id,class_name,report_date,{','.join(WASTE_KINDS)},note,created_at) VALUES({','.join('?' * (len(WASTE_KINDS) + 5))})", (user["id"], class_name, report_date, *amounts, str(payload.get("note", "")).strip()[:300], now_iso()))
+                cursor = db.execute("INSERT INTO waste_reports(teacher_id,class_name,report_date,plastic,note,created_at) VALUES(?,?,?,?,?,?)", (user["id"], class_name, report_date, *amounts, str(payload.get("note", "")).strip()[:300], now_iso()))
                 db.execute("INSERT INTO audit_log(actor_id,action,details,created_at) VALUES(?,?,?,?)", (user["id"], "Хог хаягдлын мэдээ бүртгэсэн", f"{class_name} · {report_date} · {sum(amounts):g} кг", now_iso()))
                 row = db.execute("SELECT w.*,u.full_name teacher_name FROM waste_reports w JOIN users u ON u.id=w.teacher_id WHERE w.id=?", (cursor.lastrowid,)).fetchone()
                 self.send_json(dict(row), 201)
@@ -1444,7 +1461,7 @@ class Handler(BaseHTTPRequestHandler):
                 for item in entries("images", 60, ("kind", "id", "caption", "text")):
                     if user["role"] != "teacher" or item["kind"] not in image_text.KINDS or not item["id"].isdigit():
                         continue
-                    found = db.execute(f"SELECT i.data FROM {item['kind']}_note_images i JOIN {item['kind']}_notes n ON n.id=i.note_id WHERE i.id=? AND n.teacher_id=?", (int(item["id"]), user["id"])).fetchone()
+                    found = db.execute(NOTE_SQL[item["kind"]]["own_image"], (int(item["id"]), user["id"])).fetchone()
                     if found:
                         images.append({"data": found["data"], "caption": item["caption"], "text": item["text"]})
                 kind = str(payload.get("kind", "report"))
@@ -1727,11 +1744,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if note_image_match:
                 kind = note_image_match.group(1)
-                item = db.execute(f"SELECT i.id AS image_id,n.* FROM {kind}_note_images i JOIN {kind}_notes n ON n.id=i.note_id WHERE i.id=? AND n.teacher_id=?", (note_image_match.group(2), user["id"])).fetchone()
+                item = db.execute(NOTE_SQL[kind]["own_image_note"], (note_image_match.group(2), user["id"])).fetchone()
                 if not item:
                     self.send_json({"error": "Зураг олдсонгүй."}, 404)
                     return
-                db.execute(f"DELETE FROM {kind}_note_images WHERE id=?", (item["image_id"],))
+                db.execute(NOTE_SQL[kind]["delete_image"], (item["image_id"],))
                 if kind == "class":
                     db.execute("INSERT INTO audit_log(actor_id,action,details,created_at) VALUES(?,?,?,?)", (user["id"], "Ангийн тэмдэглэлийн зураг устгасан", f"{item['class_name']} · {item['title']}", now_iso()))
                 else:
